@@ -1,0 +1,395 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>mp3</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- React & ReactDOM -->
+    <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <!-- Babel -->
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        black: '#0a0a0a',
+                        dark: '#121212',
+                        surface: '#1e1e1e',
+                        border: '#2a2a2a',
+                        muted: '#737373',
+                        light: '#e5e5e5',
+                        white: '#ffffff',
+                    },
+                    fontFamily: {
+                        sans: ['"Inter"', '"Noto Sans TC"', 'system-ui', 'sans-serif'],
+                    }
+                }
+            }
+        }
+    </script>
+    <style>
+        body {
+            background-color: #0a0a0a;
+            color: #e5e5e5;
+            font-family: 'Inter', 'Noto Sans TC', sans-serif;
+            -webkit-font-smoothing: antialiased;
+        }
+        .glass-panel {
+            background: rgba(30, 30, 30, 0.6);
+            backdrop-filter: blur(12px);
+            -webkit-backdrop-filter: blur(12px);
+            border: 1px solid #2a2a2a;
+        }
+        /* 自訂滑桿樣式以符合質感 */
+        input[type=range] {
+            -webkit-appearance: none;
+            width: 100%;
+            background: transparent;
+        }
+        input[type=range]::-webkit-slider-thumb {
+            -webkit-appearance: none;
+            height: 16px;
+            width: 16px;
+            border-radius: 50%;
+            background: #ffffff;
+            cursor: pointer;
+            margin-top: -6px;
+            box-shadow: 0 0 10px rgba(255,255,255,0.2);
+        }
+        input[type=range]::-webkit-slider-runnable-track {
+            width: 100%;
+            height: 4px;
+            cursor: pointer;
+            background: #2a2a2a;
+            border-radius: 2px;
+        }
+        input[type=range]:focus {
+            outline: none;
+        }
+        input[type=range]:focus::-webkit-slider-runnable-track {
+            background: #404040;
+        }
+    </style>
+</head>
+<body class="bg-black text-light antialiased">
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect, useRef } = React;
+
+        // SVG Icons
+        const Icons = {
+            Volume: () => <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path><path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path></svg>,
+            VolumeMute: () => <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><line x1="23" y1="9" x2="17" y2="15"></line><line x1="17" y1="9" x2="23" y2="15"></line></svg>,
+            Speed: () => <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>
+        };
+
+        const App = () => {
+            const audioRef = useRef(null);
+            
+            // Web Audio API Refs for Visualizer
+            const audioCtxRef = useRef(null);
+            const analyserRef = useRef(null);
+            const canvasRef = useRef(null);
+            const animationRef = useRef(null);
+            
+            // Audio States
+            const [volume, setVolume] = useState(0.5);
+            const [playbackSpeed, setPlaybackSpeed] = useState(0); 
+            const [isPlaying, setIsPlaying] = useState(false);
+            const [currentTime, setCurrentTime] = useState(0);
+            const [duration, setDuration] = useState(1);
+
+            // 清理動畫 Frame (避免記憶體洩漏)
+            useEffect(() => {
+                return () => {
+                    if (animationRef.current) cancelAnimationFrame(animationRef.current);
+                };
+            }, []);
+
+            // Initialize Web Audio API
+            const initWebAudio = () => {
+                if (!audioCtxRef.current && audioRef.current) {
+                    const AudioContext = window.AudioContext || window.webkitAudioContext;
+                    const ctx = new AudioContext();
+                    audioCtxRef.current = ctx;
+
+                    const source = ctx.createMediaElementSource(audioRef.current);
+                    const analyser = ctx.createAnalyser();
+                    
+                    analyser.fftSize = 128; 
+                    analyserRef.current = analyser;
+
+                    source.connect(analyser);
+                    analyser.connect(ctx.destination);
+
+                    drawVisualizer();
+                }
+
+                if (audioCtxRef.current?.state === 'suspended') {
+                    audioCtxRef.current.resume();
+                }
+            };
+
+            // 繪製頻譜視覺化
+            const drawVisualizer = () => {
+                if (!canvasRef.current || !analyserRef.current) {
+                    animationRef.current = requestAnimationFrame(drawVisualizer);
+                    return;
+                }
+
+                const canvas = canvasRef.current;
+                const ctx = canvas.getContext('2d');
+                const analyser = analyserRef.current;
+                
+                const bufferLength = analyser.frequencyBinCount;
+                const dataArray = new Uint8Array(bufferLength);
+                analyser.getByteFrequencyData(dataArray);
+
+                ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+                const width = canvas.width;
+                const height = canvas.height;
+                const barCount = 32; 
+                const barWidth = (width / barCount) - 2; 
+                
+                ctx.fillStyle = '#ffffff'; 
+
+                for (let i = 0; i < barCount; i++) {
+                    const value = dataArray[i]; 
+                    const percent = value / 255;
+                    const barHeight = height * percent;
+                    
+                    const x = i * (barWidth + 2);
+                    const y = height - barHeight;
+
+                    if (ctx.roundRect) {
+                        ctx.beginPath();
+                        ctx.roundRect(x, y, barWidth, barHeight, [2, 2, 0, 0]);
+                        ctx.fill();
+                    } else {
+                        ctx.fillRect(x, y, barWidth, barHeight);
+                    }
+                }
+
+                animationRef.current = requestAnimationFrame(drawVisualizer);
+            };
+
+            // 點擊頂部面板來播放/暫停
+            const togglePlay = () => {
+                initWebAudio();
+                if (audioRef.current) {
+                    if (isPlaying) {
+                        audioRef.current.pause();
+                        setIsPlaying(false);
+                        setPlaybackSpeed(0); // 同步下方速度滑桿
+                    } else {
+                        // 如果原本是 0 (停止)，點擊後恢復正常速度 1
+                        const speedToPlay = playbackSpeed === 0 ? 1 : playbackSpeed;
+                        audioRef.current.playbackRate = speedToPlay;
+                        audioRef.current.play().then(() => {
+                            setIsPlaying(true);
+                            setPlaybackSpeed(speedToPlay);
+                        }).catch(e => {
+                            console.log("Play prevented:", e);
+                            alert("無法播放，請確認同目錄下有 music.mp3 檔案。");
+                        });
+                    }
+                }
+            };
+
+            // Handle Volume
+            const handleVolumeClick = (level) => {
+                initWebAudio();
+                setVolume(level);
+                if (audioRef.current) {
+                    audioRef.current.volume = level;
+                }
+            };
+
+            // Handle Playback Speed
+            const handleSpeedChange = (e) => {
+                initWebAudio();
+                const speed = parseFloat(e.target.value);
+                setPlaybackSpeed(speed);
+                
+                if (audioRef.current) {
+                    if (speed === 0) {
+                        audioRef.current.pause();
+                        setIsPlaying(false);
+                    } else {
+                        audioRef.current.playbackRate = speed;
+                        if (audioRef.current.paused) {
+                            audioRef.current.play().catch(err => console.log("Play prevented:", err));
+                            setIsPlaying(true);
+                        }
+                    }
+                }
+            };
+
+            // Handle Continuous Timeline
+            const handleTimelineChange = (e) => {
+                initWebAudio();
+                const newTime = parseFloat(e.target.value);
+                setCurrentTime(newTime);
+                if (audioRef.current) {
+                    audioRef.current.currentTime = newTime;
+                }
+            };
+
+            // Audio Events
+            const handleTimeUpdate = () => {
+                if (audioRef.current) setCurrentTime(audioRef.current.currentTime);
+            };
+
+            const handleLoadedMetadata = () => {
+                if (audioRef.current) {
+                    setDuration(audioRef.current.duration);
+                    audioRef.current.volume = volume;
+                    if (playbackSpeed > 0) {
+                        audioRef.current.playbackRate = playbackSpeed;
+                        audioRef.current.play().catch(e => console.log(e));
+                    }
+                }
+            };
+
+            const formatTime = (seconds) => {
+                if (isNaN(seconds) || !isFinite(seconds)) return "00:00";
+                const m = Math.floor(seconds / 60);
+                const s = Math.floor(seconds % 60);
+                return `${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
+            };
+
+            const handleTrackEnd = () => {
+                if (audioRef.current) {
+                    audioRef.current.currentTime = 0;
+                    audioRef.current.play();
+                }
+            };
+
+            return (
+                <div className="min-h-screen p-4 flex flex-col items-center justify-center bg-black text-light font-sans">
+                    
+                    <header className="w-full max-w-md mb-8 text-center pb-4 border-b border-border">
+                        <h1 className="text-3xl font-light tracking-widest text-white mb-1">MP3</h1>
+                    </header>
+
+                    <div className="w-full max-w-md flex flex-col gap-6">
+                        
+                        {/* Status Display & Visualizer (合併後的區塊) */}
+                        <div 
+                            className="glass-panel rounded-xl p-6 text-center cursor-pointer transition-colors hover:border-muted group"
+                            onClick={togglePlay}
+                            title="點擊播放 / 暫停"
+                        >
+                            {/* 狀態指示燈 */}
+                            <div className={`w-2 h-2 rounded-full mx-auto mb-4 transition-all duration-300 ${isPlaying ? 'bg-white shadow-[0_0_10px_rgba(255,255,255,0.8)]' : 'bg-border'}`}></div>
+                            
+                            {/* 時間顯示 */}
+                            <p className="text-sm font-mono text-muted mb-4 group-hover:text-light transition-colors">
+                                {formatTime(currentTime)} / {formatTime(duration)}
+                            </p>
+
+                            {/* 音訊頻譜 Canvas (整合在此) */}
+                            <div className="w-full h-16 flex items-end justify-center opacity-80 mt-2">
+                                <canvas 
+                                    ref={canvasRef} 
+                                    width="300" 
+                                    height="64" 
+                                    className="w-full h-full"
+                                ></canvas>
+                            </div>
+                        </div>
+
+                        {/* Continuous Controls Section (Timeline & Speed) */}
+                        <div className="glass-panel rounded-xl p-6"> 
+
+                            {/* Timeline Slider */}
+                            <div className="mb-6">
+                                <div className="flex justify-between text-xs text-muted mb-2">
+                                    <span>音訊進度 (Timeline)</span>
+                                </div>
+                                <input 
+                                    type="range" 
+                                    min="0" 
+                                    max={duration || 1} 
+                                    step="0.1" 
+                                    value={currentTime}
+                                    onChange={handleTimelineChange}
+                                />
+                            </div>
+
+                            {/* Playback Speed Slider */}
+                            <div>
+                                <div className="flex justify-between items-center text-xs text-muted mb-2">
+                                    <span className="flex items-center gap-1"><Icons.Speed />播放狀態</span>
+                                    <span className={playbackSpeed === 0 ? "text-red-400" : playbackSpeed > 1 ? "text-blue-400" : "text-white"}>
+                                        {playbackSpeed === 0 ? '停止 (0x)' : `${playbackSpeed.toFixed(1)}x`}
+                                    </span>
+                                </div>
+                                <input 
+                                    type="range" 
+                                    min="0" 
+                                    max="2" 
+                                    step="0.1" 
+                                    value={playbackSpeed}
+                                    onChange={handleSpeedChange}
+                                />
+                                <div className="flex justify-between text-[10px] text-muted mt-1 px-1">
+                                    <span>停止</span>
+                                    <span>正常播放</span>
+                                    <span>快轉</span>
+                                </div>
+                            </div>
+                        </div>
+
+                        {/* Discrete Controls Section (Volume) */}
+                        <div className="glass-panel rounded-xl p-6">
+                            <div>
+                                <div className="flex items-center gap-2 text-xs text-muted mb-3">
+                                    {volume === 0 ? <Icons.VolumeMute /> : <Icons.Volume />}
+                                    <span>音量</span>
+                                </div>
+                                
+                                <div className="grid grid-cols-5 gap-2">
+                                    {[0, 0.25, 0.5, 0.75, 1].map((level) => (
+                                        <button
+                                            key={level}
+                                            onClick={() => handleVolumeClick(level)}
+                                            className={`py-3 rounded text-xs font-mono transition-colors ${
+                                                volume === level 
+                                                ? 'bg-white text-black font-bold' 
+                                                : 'bg-dark text-muted border border-border hover:border-muted hover:text-light'
+                                            }`}
+                                        >
+                                            {level * 100}%
+                                        </button>
+                                    ))}
+                                </div>
+                            </div>
+                        </div>
+
+                        {/* Audio 標籤 (移除了 crossOrigin 避免本地端 CORS 錯誤) */}
+                        <audio 
+                            ref={audioRef} 
+                            src="music.mp3"
+                            onTimeUpdate={handleTimeUpdate}
+                            onLoadedMetadata={handleLoadedMetadata}
+                            onEnded={handleTrackEnd}
+                        />
+
+                    </div>
+                </div>
+            );
+        };
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
